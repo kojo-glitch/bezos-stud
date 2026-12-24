@@ -131,7 +131,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           </Link>
 
           <div className="hidden lg:block text-xs font-medium text-[#94A3B8]">
-            Study smarter for BECE & WASSCE
+            University Level 100 Study Hub
           </div>
 
           <div className="flex items-center gap-2.5">
