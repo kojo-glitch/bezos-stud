@@ -1,31 +1,26 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import type { AuthUser, Profile } from '../types';
-import { fetchProfile, updateProfile as updateProfileApi } from '../lib/dataService';
-import {
-  demoGetSession,
-  demoSignIn,
-  demoSignOut,
-  demoSignUp,
-} from '../lib/demoStore';
-import { isDemoMode, supabase } from '../lib/supabase';
+import { ensureProfile, updateProfile as updateProfileApi } from '../lib/dataService';
+import { requireSupabase, supabase, supabaseConfigError } from '../lib/supabase';
 
 interface SignUpPayload {
   email: string;
   password: string;
-  name: string;
-  school: string;
-  level: string;
-  avatar: string;
+  fullName: string;
 }
 
 interface AuthContextValue {
   user: AuthUser | null;
   profile: Profile | null;
+  profileError: string | null;
   loading: boolean;
-  isDemoMode: boolean;
+  configError: string | null;
   isPasswordRecovery: boolean;
   signUp: (payload: SignUpPayload) => Promise<{ needsEmailConfirmation: boolean }>;
+  resendConfirmationEmail: (email: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   completePasswordUpdate: (newPassword: string) => Promise<void>;
@@ -40,16 +35,21 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [authUserObj, setAuthUserObj] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
-  const loadUserProfile = useCallback(async (userId: string) => {
+  const loadOrCreateProfile = useCallback(async (sbUser: User) => {
     try {
-      const p = await fetchProfile(userId);
+      setProfileError(null);
+      const p = await ensureProfile(sbUser);
       setProfile(p);
     } catch (err) {
-      console.error('Failed to load profile:', err);
+      const msg = err instanceof Error ? err.message : 'Failed to load or create profile.';
+      console.error('Failed to load or create profile:', err);
+      setProfileError(msg);
       setProfile(null);
     }
   }, []);
@@ -58,160 +58,166 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let active = true;
 
     async function init() {
-      if (isDemoMode || !supabase) {
-        const sessionUser = await demoGetSession();
-        if (!active) return;
-        setUser(sessionUser);
-        if (sessionUser) {
-          await loadUserProfile(sessionUser.id);
-        }
-        setLoading(false);
+      if (!supabase) {
+        if (active) setLoading(false);
         return;
       }
 
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+      try {
+        const {
+          data: { session },
+          error,
+        } = await supabase.auth.getSession();
 
-      if (!active) return;
-      if (session?.user) {
-        setUser({ id: session.user.id, email: session.user.email ?? '' });
-        await loadUserProfile(session.user.id);
-      } else {
-        setUser(null);
-        setProfile(null);
+        if (!active) return;
+        if (error) {
+          console.error('Failed to restore session:', error.message);
+        }
+
+        if (session?.user) {
+          setAuthUserObj(session.user);
+          setUser({ id: session.user.id, email: session.user.email ?? '' });
+          await loadOrCreateProfile(session.user);
+        } else {
+          setAuthUserObj(null);
+          setUser(null);
+          setProfile(null);
+        }
+      } finally {
+        if (active) setLoading(false);
       }
-      setLoading(false);
     }
 
     init();
 
-    if (!isDemoMode && supabase) {
-      const {
-        data: { subscription },
-      } = supabase.auth.onAuthStateChange((event, session) => {
-        if (event === 'PASSWORD_RECOVERY') {
-          setIsPasswordRecovery(true);
-        }
-        if (session?.user) {
-          setUser({ id: session.user.id, email: session.user.email ?? '' });
-          void loadUserProfile(session.user.id);
-        } else {
-          setUser(null);
-          setProfile(null);
-        }
-      });
-
+    if (!supabase) {
       return () => {
         active = false;
-        subscription.unsubscribe();
       };
     }
 
-    return () => {
-      active = false;
-    };
-  }, [loadUserProfile]);
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
 
-  const signUp = useCallback(async (payload: SignUpPayload) => {
-    if (isDemoMode || !supabase) {
-      const { user: newUser, profile: newProfile } = await demoSignUp(
-        payload.email,
-        payload.password,
-        {
-          name: payload.name,
-          school: payload.school,
-          level: payload.level,
-          avatar: payload.avatar,
-        },
-      );
-      setUser(newUser);
-      setProfile(newProfile);
-      return { needsEmailConfirmation: false };
-    }
-
-    const { data, error } = await supabase.auth.signUp({
-      email: payload.email.trim(),
-      password: payload.password,
-      options: {
-        data: {
-          name: payload.name.trim(),
-          school: payload.school.trim(),
-          level: payload.level,
-          avatar: payload.avatar,
-        },
-      },
+      if (session?.user) {
+        setAuthUserObj(session.user);
+        setUser({ id: session.user.id, email: session.user.email ?? '' });
+        // Defer DB call outside the synchronous auth callback to avoid lock contention
+        setTimeout(() => {
+          if (active) {
+            void loadOrCreateProfile(session.user);
+          }
+        }, 0);
+      } else {
+        setAuthUserObj(null);
+        setUser(null);
+        setProfile(null);
+      }
     });
 
-    if (error) throw error;
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [loadOrCreateProfile]);
 
-    const needsEmailConfirmation = !data.session;
-    if (data.user && data.session) {
-      setUser({ id: data.user.id, email: data.user.email ?? '' });
-      await loadUserProfile(data.user.id);
-    }
-    return { needsEmailConfirmation };
-  }, [loadUserProfile]);
+  const signUp = useCallback(
+    async (payload: SignUpPayload) => {
+      const client = requireSupabase();
+      const trimmedName = payload.fullName.trim();
+
+      const { data, error } = await client.auth.signUp({
+        email: payload.email.trim(),
+        password: payload.password,
+        options: {
+          data: {
+            full_name: trimmedName,
+            name: trimmedName,
+          },
+          emailRedirectTo: window.location.origin,
+        },
+      });
+
+      if (error) throw error;
+
+      const needsEmailConfirmation = !data.session;
+      if (data.user && data.session) {
+        setAuthUserObj(data.user);
+        setUser({ id: data.user.id, email: data.user.email ?? '' });
+        await loadOrCreateProfile(data.user);
+      }
+      return { needsEmailConfirmation };
+    },
+    [loadOrCreateProfile],
+  );
+
+  const resendConfirmationEmail = useCallback(async (email: string) => {
+    const client = requireSupabase();
+    const { error } = await client.auth.resend({
+      type: 'signup',
+      email: email.trim(),
+      options: {
+        emailRedirectTo: window.location.origin,
+      },
+    });
+    if (error) throw error;
+  }, []);
 
   const signIn = useCallback(
     async (email: string, password: string) => {
-      if (isDemoMode || !supabase) {
-        const loggedIn = await demoSignIn(email, password);
-        setUser(loggedIn);
-        await loadUserProfile(loggedIn.id);
-        return;
-      }
-
-      const { data, error } = await supabase.auth.signInWithPassword({
+      const client = requireSupabase();
+      const { data, error } = await client.auth.signInWithPassword({
         email: email.trim(),
         password,
       });
 
       if (error) throw error;
       if (data.user) {
+        setAuthUserObj(data.user);
         setUser({ id: data.user.id, email: data.user.email ?? '' });
-        await loadUserProfile(data.user.id);
+        await loadOrCreateProfile(data.user);
       }
     },
-    [loadUserProfile],
+    [loadOrCreateProfile],
   );
 
-  const signOut = useCallback(async () => {
-    if (isDemoMode || !supabase) {
-      await demoSignOut();
-      setUser(null);
-      setProfile(null);
-      return;
-    }
-
-    const { error } = await supabase.auth.signOut();
+  const signInWithGoogle = useCallback(async () => {
+    const client = requireSupabase();
+    const { error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: window.location.origin,
+      },
+    });
     if (error) throw error;
+  }, []);
+
+  const signOut = useCallback(async () => {
+    const client = requireSupabase();
+    const { error } = await client.auth.signOut();
+    if (error) throw error;
+    setAuthUserObj(null);
     setUser(null);
     setProfile(null);
     setIsPasswordRecovery(false);
   }, []);
 
   const sendPasswordReset = useCallback(async (email: string) => {
-    if (isDemoMode || !supabase) {
-      if (!email.trim().includes('@')) {
-        throw new Error('Please enter a valid email address.');
-      }
-      return;
-    }
-
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/auth?mode=reset`,
+    const client = requireSupabase();
+    const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/reset-password`,
     });
     if (error) throw error;
   }, []);
 
   const completePasswordUpdate = useCallback(async (newPassword: string) => {
-    if (isDemoMode || !supabase) {
-      setIsPasswordRecovery(false);
-      return;
-    }
-
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    const client = requireSupabase();
+    const { error } = await client.auth.updateUser({ password: newPassword });
     if (error) throw error;
     setIsPasswordRecovery(false);
   }, []);
@@ -227,20 +233,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const refreshProfile = useCallback(async () => {
-    if (!user) return;
-    await loadUserProfile(user.id);
-  }, [user, loadUserProfile]);
+    if (!authUserObj) return;
+    await loadOrCreateProfile(authUserObj);
+  }, [authUserObj, loadOrCreateProfile]);
 
   return (
     <AuthContext.Provider
       value={{
         user,
         profile,
+        profileError,
         loading,
-        isDemoMode,
+        configError: supabaseConfigError,
         isPasswordRecovery,
         signUp,
+        resendConfirmationEmail,
         signIn,
+        signInWithGoogle,
         signOut,
         sendPasswordReset,
         completePasswordUpdate,

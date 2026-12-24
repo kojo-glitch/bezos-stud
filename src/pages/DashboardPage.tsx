@@ -1,231 +1,213 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
+  Atom,
   BookOpen,
+  Calculator,
   FileText,
   Flame,
-  ShieldCheck,
-  Sparkles,
-  Trophy,
-  Upload,
+  Globe2,
+  PlayCircle,
+  Target,
 } from 'lucide-react';
-import { Avatar } from '../components/Avatar';
 import { useAuth } from '../context/AuthContext';
-import { formatRelativeDate } from '../lib/constants';
-import { fetchLeaderboard, listUserPdfs } from '../lib/dataService';
-import type { LeaderboardEntry, PdfDocument } from '../types';
+import { CURRICULUM, getLessonById, type SubjectId } from '../data/curriculum';
+import { getTodayCompletedCount, loadStudyState } from '../lib/studyProgress';
+
+const SUBJECT_ICONS: Record<SubjectId, React.ComponentType<{ className?: string }>> = {
+  mathematics: Calculator,
+  english: BookOpen,
+  'integrated-science': Atom,
+  'social-studies': Globe2,
+};
 
 export const DashboardPage: React.FC = () => {
-  const { user, profile, isDemoMode } = useAuth();
-  const [recentPdfs, setRecentPdfs] = useState<PdfDocument[]>([]);
-  const [topLeaders, setTopLeaders] = useState<LeaderboardEntry[]>([]);
+  const { user, profile } = useAuth();
 
-  useEffect(() => {
-    fetchLeaderboard('week')
-      .then((rows) => setTopLeaders(rows.slice(0, 5)))
-      .catch(() => setTopLeaders([]));
+  const studyState = useMemo(
+    () => (user ? loadStudyState(user.id) : null),
+    [user],
+  );
+  const todayQuizzes = useMemo(
+    () => (user ? getTodayCompletedCount(user.id) : 0),
+    [user],
+  );
 
-    if (user) {
-      listUserPdfs(user.id)
-        .then((docs) => setRecentPdfs(docs.slice(0, 4)))
-        .catch(() => setRecentPdfs([]));
-    } else {
-      setRecentPdfs([]);
+  const firstName =
+    profile?.name?.trim().split(' ')[0] ||
+    user?.email?.split('@')[0] ||
+    'Scholar';
+
+  const dailyTarget = studyState?.dailyGoalTarget ?? 2;
+  const goalPct = Math.min(100, Math.round((todayQuizzes / dailyTarget) * 100));
+  const streakDays = profile?.streak_days ?? 0;
+
+  const continueTarget = useMemo(() => {
+    if (studyState?.lastLesson) {
+      const found = getLessonById(
+        studyState.lastLesson.subjectId,
+        studyState.lastLesson.lessonId,
+      );
+      if (found) return found;
     }
-  }, [user]);
+    const firstSubject = CURRICULUM[0];
+    return { subject: firstSubject, lesson: firstSubject.lessons[0] };
+  }, [studyState]);
 
   return (
-    <div className="space-y-8">
-      {/* Hero Banner */}
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-brand-700 via-brand-600 to-violet-700 p-7 sm:p-10 text-white shadow-card-hover">
-        <div className="relative z-10 max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white/95 mb-4">
-            <Sparkles className="h-3.5 w-3.5" />
-            Phase 2 · Accounts, PDF Studio & Leaderboard
-          </div>
-          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight leading-tight">
-            {profile ? `Welcome back, ${profile.name.split(' ')[0]}!` : 'Study smarter from any PDF.'}
-          </h1>
-          <p className="mt-3 text-sm sm:text-base text-white/85 leading-relaxed">
-            Upload your lecture notes securely, extract text in your browser with pdf.js, and
-            instantly practice with summaries, flashcards, and 10-question quizzes.
-          </p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            <Link
-              to="/upload"
-              className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-bold text-brand-700 shadow-sm transition hover:bg-brand-50"
-            >
-              <Upload className="h-4 w-4" />
-              Upload PDF
-            </Link>
-            <Link
-              to="/leaderboard"
-              className="inline-flex items-center gap-2 rounded-xl bg-white/15 px-5 py-2.5 text-sm font-semibold text-white ring-1 ring-white/30 transition hover:bg-white/25"
-            >
-              <Trophy className="h-4 w-4" />
-              View Leaderboard
-            </Link>
-          </div>
-        </div>
-        <div className="pointer-events-none absolute -right-16 -top-16 h-64 w-64 rounded-full bg-white/10 blur-2xl" />
-        <div className="pointer-events-none absolute -bottom-20 right-10 h-56 w-56 rounded-full bg-violet-400/20 blur-2xl" />
+    <div className="space-y-6">
+      {/* Greeting */}
+      <section className="rounded-2xl border border-slate-800 bg-[#1E293B] p-5 sm:p-6">
+        <p className="text-xs font-semibold uppercase tracking-wider text-[#14B8A6]">
+          Bezos Study · Ghana
+        </p>
+        <h1 className="mt-1 text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+          Akwaaba, {firstName}!
+        </h1>
+        <p className="mt-1.5 text-sm text-[#94A3B8]">
+          Stay consistent today. Read a quick lesson or test yourself with a timed quiz.
+        </p>
       </section>
 
-      {/* Stats Grid */}
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card">
+      {/* Daily Goal + Streak */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="rounded-2xl border border-slate-800 bg-[#1E293B] p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Total Points
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+              <Target className="h-4 w-4 text-[#14B8A6]" />
+              Daily Goal
+            </div>
+            <span className="text-xs font-bold text-[#14B8A6]">
+              {todayQuizzes}/{dailyTarget} quizzes
             </span>
-            <Trophy className="h-5 w-5 text-brand-500" />
           </div>
-          <p className="mt-2 text-3xl font-extrabold text-slate-900">
-            {profile ? profile.points.toLocaleString() : '—'}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {user ? 'Ranked on the global board' : 'Log in to start earning points'}
+          <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-[#0F172A]">
+            <div
+              className="h-full rounded-full bg-[#14B8A6] transition-all duration-500"
+              style={{ width: `${goalPct}%` }}
+            />
+          </div>
+          <p className="mt-2.5 text-xs text-[#94A3B8]">
+            {todayQuizzes >= dailyTarget
+              ? 'Daily goal reached! Keep the momentum going.'
+              : `Complete ${dailyTarget - todayQuizzes} more quiz${
+                  dailyTarget - todayQuizzes === 1 ? '' : 'zes'
+                } to hit today's target.`}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Daily Streak
-            </span>
-            <Flame className="h-5 w-5 text-amber-500" />
+        <div className="rounded-2xl border border-slate-800 bg-[#1E293B] p-5 flex items-center justify-between">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+              <Flame className="h-4 w-4 text-[#F59E0B]" />
+              Study Streak
+            </div>
+            <p className="mt-2 text-3xl font-extrabold text-white">
+              {streakDays} <span className="text-base font-semibold text-[#94A3B8]">days</span>
+            </p>
+            <p className="mt-1 text-xs text-[#94A3B8]">
+              Finish a quiz every day to grow your streak
+            </p>
           </div>
-          <p className="mt-2 text-3xl font-extrabold text-slate-900">
-            {profile ? `${profile.streak_days}d` : '—'}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">+20 bonus pts each day you finish a quiz</p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              My PDFs
-            </span>
-            <FileText className="h-5 w-5 text-emerald-500" />
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
+            <Flame className="h-6 w-6" />
           </div>
-          <p className="mt-2 text-3xl font-extrabold text-slate-900">
-            {user ? recentPdfs.length : '—'}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 flex items-center gap-1">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-            {isDemoMode ? 'Stored locally (Demo Mode)' : 'Private per user via RLS'}
-          </p>
         </div>
       </section>
 
-      {/* Main Split: Recent PDFs + Weekly Leaders */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-slate-900">Recent Study Packs</h2>
-            <Link
-              to="/upload"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:text-brand-700"
-            >
-              Manage all
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+      {/* Continue Studying */}
+      <section className="rounded-2xl border border-[#14B8A6]/30 bg-[#1E293B] p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#14B8A6]">
+              <PlayCircle className="h-4 w-4" />
+              Continue Studying
+            </span>
+            <h2 className="text-lg font-bold text-white">
+              {continueTarget.lesson.title}
+            </h2>
+            <p className="text-xs text-[#94A3B8]">
+              {continueTarget.subject.name} · {continueTarget.lesson.topic} ·{' '}
+              {continueTarget.lesson.readMinutes} min read
+            </p>
           </div>
+          <Link
+            to={`/subjects/${continueTarget.subject.id}/lesson/${continueTarget.lesson.id}`}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#14B8A6] px-4 py-2.5 text-sm font-bold text-[#0F172A] transition hover:bg-[#0D9488]"
+          >
+            Open Lesson
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
+      </section>
 
-          {!user ? (
-            <div className="rounded-2xl bg-slate-50 p-8 text-center">
-              <p className="text-sm font-semibold text-slate-700">
-                Sign in to view and study your private PDFs.
-              </p>
+      {/* Subjects Grid */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-bold text-white">Your Subjects</h2>
+          <Link
+            to="/subjects"
+            className="text-xs font-semibold text-[#14B8A6] hover:underline"
+          >
+            Browse all topics
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {CURRICULUM.map((subject) => {
+            const Icon = SUBJECT_ICONS[subject.id];
+            return (
               <Link
-                to="/auth?mode=login"
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700"
+                key={subject.id}
+                to={`/subjects?subject=${subject.id}`}
+                className="group rounded-2xl border border-slate-800 bg-[#1E293B] p-5 transition hover:border-[#14B8A6]/60"
               >
-                Log in / Sign up
-              </Link>
-            </div>
-          ) : recentPdfs.length === 0 ? (
-            <div className="rounded-2xl bg-slate-50 p-8 text-center">
-              <p className="text-sm font-semibold text-slate-700">No PDFs uploaded yet.</p>
-              <Link
-                to="/upload"
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Upload your first PDF
-              </Link>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {recentPdfs.map((pdf) => (
-                <Link
-                  key={pdf.id}
-                  to={`/study/${pdf.id}`}
-                  className="flex items-center justify-between gap-4 rounded-2xl border border-slate-100 bg-slate-50 p-4 transition hover:border-brand-200 hover:bg-brand-50/40"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-brand-600 shadow-xs border border-slate-200/60">
-                      <BookOpen className="h-5 w-5" />
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0F172A] border border-slate-700 text-[#14B8A6]">
+                      <Icon className="h-5 w-5" />
                     </div>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-slate-900">{pdf.title}</p>
-                      <p className="text-xs text-slate-500">
-                        {pdf.page_count} pages · {pdf.flashcards_json.length} flashcards ·{' '}
-                        {pdf.quiz_json.length} quiz Qs · {formatRelativeDate(pdf.created_at)}
+                    <div>
+                      <h3 className="font-bold text-white group-hover:text-[#14B8A6] transition">
+                        {subject.name}
+                      </h3>
+                      <p className="text-xs text-[#94A3B8]">
+                        {subject.lessons.length} lessons · {subject.questions.length} quiz questions
                       </p>
                     </div>
                   </div>
-                  <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
-                </Link>
-              ))}
-            </div>
-          )}
+                  <ArrowRight className="h-4 w-4 text-[#94A3B8] group-hover:text-[#14B8A6] transition mt-1" />
+                </div>
+                <p className="mt-3 text-xs text-[#94A3B8] line-clamp-2">
+                  {subject.tagline}
+                </p>
+              </Link>
+            );
+          })}
         </div>
+      </section>
 
-        {/* Mini Leaderboard */}
-        <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-slate-900">Top This Week</h2>
-            <Link
-              to="/leaderboard"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:text-brand-700"
-            >
-              Full board
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+      {/* PDF Vault Shortcut */}
+      <section className="rounded-2xl border border-slate-800 bg-[#1E293B] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
+            <FileText className="h-5 w-5" />
           </div>
-          {topLeaders.length === 0 ? (
-            <p className="text-sm text-slate-500">No weekly scores recorded yet.</p>
-          ) : (
-            <ul className="space-y-2.5">
-              {topLeaders.map((entry) => {
-                const isMe = user?.id === entry.user_id;
-                return (
-                  <li
-                    key={entry.user_id}
-                    className={`flex items-center justify-between gap-2 rounded-2xl p-2.5 ${
-                      isMe ? 'bg-brand-50 ring-1 ring-brand-200' : 'bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-5 text-center text-xs font-bold text-slate-500">
-                        #{entry.rank}
-                      </span>
-                      <Avatar avatar={entry.avatar} name={entry.name} size="xs" />
-                      <span className="truncate text-sm font-semibold text-slate-900">
-                        {entry.name}
-                      </span>
-                    </div>
-                    <span className="shrink-0 text-xs font-extrabold text-brand-700">
-                      {entry.points.toLocaleString()}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          <div>
+            <h3 className="text-sm font-bold text-white">Your Study PDFs</h3>
+            <p className="text-xs text-[#94A3B8]">
+              Upload past questions or class notes as PDFs to keep them in your account.
+            </p>
+          </div>
         </div>
+        <Link
+          to="/upload"
+          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-[#0F172A] px-4 py-2.5 text-xs font-semibold text-white hover:border-[#14B8A6] transition"
+        >
+          Manage PDFs
+          <ArrowRight className="h-3.5 w-3.5" />
+        </Link>
       </section>
     </div>
   );

@@ -1,3 +1,4 @@
+import type { User } from '@supabase/supabase-js';
 import type {
   Flashcard,
   LeaderboardEntry,
@@ -15,19 +16,7 @@ import {
   POINTS_RULES,
   STORAGE_BUCKET_PDFS,
 } from './constants';
-import {
-  demoDeletePdf,
-  demoGetLeaderboard,
-  demoGetPdfBlobUrl,
-  demoGetPdfById,
-  demoGetProfile,
-  demoListPdfs,
-  demoListQuizResults,
-  demoRecordQuizResult,
-  demoSavePdf,
-  demoUpdateProfile,
-} from './demoStore';
-import { isDemoMode, supabase } from './supabase';
+import { requireSupabase } from './supabase';
 
 function sanitizeFileName(name: string): string {
   return name
@@ -37,12 +26,81 @@ function sanitizeFileName(name: string): string {
     .replace(/^-|-$/g, '');
 }
 
-export async function fetchProfile(userId: string): Promise<Profile | null> {
-  if (isDemoMode || !supabase) {
-    return demoGetProfile(userId);
+/**
+ * Sanitizes text for PostgreSQL text/jsonb columns:
+ * - Strips null bytes (\u0000) and control chars except \n and \t
+ * - Strips lone UTF-16 surrogates
+ * - Removes invalid \u escape sequences (including literal \u0000)
+ */
+export function sanitizePdfText(input: string): string {
+  if (!input) return '';
+
+  // Normalize CRLF/CR to LF first so \n is preserved
+  const normalized = input.replace(/\r\n?/g, '\n');
+
+  // Strip lone UTF-16 surrogates
+  let withoutLoneSurrogates = '';
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = normalized.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        withoutLoneSurrogates += normalized[i] + normalized[i + 1];
+        i++;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Skip lone low surrogate
+    } else {
+      withoutLoneSurrogates += normalized[i];
+    }
   }
 
-  const { data, error } = await supabase
+  // Remove \u0000 and all control characters except \t (0x09) and \n (0x0A), plus DEL (0x7F)
+  // and strip literal \u0000 or invalid \uXXXX escape sequences
+  return withoutLoneSurrogates
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\\u000[0-8bBcCeEfF]/g, '')
+    .replace(/\\u001[0-9a-fA-F]/g, '')
+    .replace(/\\u[dD][89a-fA-F][0-9a-fA-F]{2}/g, '')
+    .replace(/\\u(?![0-9a-fA-F]{4})/g, '');
+}
+
+function sanitizeJsonValue<T>(value: T): T {
+  if (typeof value === 'string') {
+    return sanitizePdfText(value) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeJsonValue(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[sanitizePdfText(k)] = sanitizeJsonValue(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function safeJsonRoundTrip<T>(fieldName: string, value: T, fallback: T): T {
+  try {
+    const sanitized = sanitizeJsonValue(value);
+    const serialized = JSON.stringify(sanitized);
+    return JSON.parse(serialized) as T;
+  } catch (err) {
+    const preview =
+      typeof value === 'string'
+        ? value.slice(0, 200)
+        : JSON.stringify(value ?? '').slice(0, 200);
+    console.error(`[PDF Sanitize] Field "${fieldName}" failed JSON round-trip:`, preview, err);
+    return fallback;
+  }
+}
+
+export async function fetchProfile(userId: string): Promise<Profile | null> {
+  const client = requireSupabase();
+
+  const { data, error } = await client
     .from('profiles')
     .select('*')
     .eq('id', userId)
@@ -52,15 +110,70 @@ export async function fetchProfile(userId: string): Promise<Profile | null> {
   return data as Profile | null;
 }
 
+/**
+ * Fetches the user's profile row, or creates one automatically if it doesn't exist yet
+ * (e.g. after Google OAuth redirect or if the DB trigger didn't run).
+ */
+export async function ensureProfile(authUser: User): Promise<Profile> {
+  const client = requireSupabase();
+
+  const existing = await fetchProfile(authUser.id);
+  if (existing) return existing;
+
+  const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
+  const name =
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    (authUser.email ? authUser.email.split('@')[0] : '') ||
+    'Student';
+  const school = typeof meta.school === 'string' ? meta.school.trim() : '';
+  const level =
+    typeof meta.level === 'string' && meta.level.trim()
+      ? meta.level.trim()
+      : 'Undergraduate';
+  const avatar =
+    (typeof meta.avatar === 'string' && meta.avatar.trim()) ||
+    (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+    (typeof meta.picture === 'string' && meta.picture.trim()) ||
+    'indigo-owl';
+
+  const { data: inserted, error: insertError } = await client
+    .from('profiles')
+    .upsert(
+      {
+        id: authUser.id,
+        name,
+        school,
+        level,
+        avatar,
+      },
+      { onConflict: 'id', ignoreDuplicates: true },
+    )
+    .select('*')
+    .maybeSingle();
+
+  if (insertError) {
+    const retry = await fetchProfile(authUser.id);
+    if (retry) return retry;
+    throw new Error(insertError.message);
+  }
+
+  if (inserted) return inserted as Profile;
+
+  const refetched = await fetchProfile(authUser.id);
+  if (!refetched) {
+    throw new Error('Could not create or load user profile.');
+  }
+  return refetched;
+}
+
 export async function updateProfile(
   userId: string,
   updates: Pick<Profile, 'name' | 'school' | 'level' | 'avatar'>,
 ): Promise<Profile> {
-  if (isDemoMode || !supabase) {
-    return demoUpdateProfile(userId, updates);
-  }
+  const client = requireSupabase();
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('profiles')
     .update({
       name: updates.name.trim(),
@@ -77,11 +190,9 @@ export async function updateProfile(
 }
 
 export async function listUserPdfs(userId: string): Promise<PdfDocument[]> {
-  if (isDemoMode || !supabase) {
-    return demoListPdfs(userId);
-  }
+  const client = requireSupabase();
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('pdfs')
     .select('*')
     .eq('user_id', userId)
@@ -95,11 +206,9 @@ export async function getUserPdfById(
   pdfId: string,
   userId: string,
 ): Promise<PdfDocument | null> {
-  if (isDemoMode || !supabase) {
-    return demoGetPdfById(pdfId, userId);
-  }
+  const client = requireSupabase();
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('pdfs')
     .select('*')
     .eq('id', pdfId)
@@ -121,30 +230,11 @@ export async function uploadAndSavePdf(params: {
   flashcards: Flashcard[];
   quiz: QuizQuestion[];
 }): Promise<PdfDocument> {
+  const client = requireSupabase();
   const safeName = sanitizeFileName(params.file.name) || 'document.pdf';
   const storagePath = `${params.userId}/${Date.now()}-${safeName}`;
 
-  if (isDemoMode || !supabase) {
-    return demoSavePdf(
-      {
-        user_id: params.userId,
-        title: params.title.trim() || params.file.name.replace(/\.pdf$/i, ''),
-        file_name: params.file.name,
-        storage_path: storagePath,
-        file_size: params.file.size,
-        page_count: params.pageCount,
-        rights_confirmed: params.rightsConfirmed,
-        extracted_text: params.extractedText,
-        summary_json: params.summary,
-        flashcards_json: params.flashcards,
-        quiz_json: params.quiz,
-      },
-      params.file,
-    );
-  }
-
-  // 1. Upload private PDF to Supabase Storage bucket "pdfs" under <user_id>/...
-  const { error: uploadError } = await supabase.storage
+  const { error: uploadError } = await client.storage
     .from(STORAGE_BUCKET_PDFS)
     .upload(storagePath, params.file, {
       contentType: 'application/pdf',
@@ -152,43 +242,98 @@ export async function uploadAndSavePdf(params: {
     });
 
   if (uploadError) {
+    if (uploadError.message.toLowerCase().includes('bucket not found')) {
+      throw new Error(
+        'Storage bucket "pdfs" not found in your Supabase project. Run supabase/schema.sql in the Supabase SQL Editor (or create a private bucket named "pdfs" in Storage) and try again.',
+      );
+    }
     throw new Error(`Storage upload failed: ${uploadError.message}`);
   }
 
-  // 2. Save metadata + extracted study pack to "pdfs" table
-  const { data, error: dbError } = await supabase
+  const safeTitle =
+    sanitizePdfText(params.title.trim()) ||
+    sanitizePdfText(params.file.name.replace(/\.pdf$/i, '')) ||
+    'Untitled PDF';
+  const safeOriginalFileName = sanitizePdfText(params.file.name) || 'document.pdf';
+  const safeExtractedText = sanitizePdfText(params.extractedText);
+
+  const emptySummary: StudySummary = {
+    overview: '',
+    keyPoints: [],
+    keywords: [],
+    wordCount: 0,
+    sentenceCount: 0,
+    estimatedReadMinutes: 0,
+  };
+
+  const safeSummary = safeJsonRoundTrip('summary_json', params.summary, emptySummary);
+  const safeFlashcards = safeJsonRoundTrip('flashcards_json', params.flashcards, []);
+  const safeQuiz = safeJsonRoundTrip('quiz_json', params.quiz, []);
+
+  const basePayload = {
+    user_id: params.userId,
+    title: safeTitle,
+    file_name: safeOriginalFileName,
+    storage_path: storagePath,
+    file_size: params.file.size,
+    page_count: params.pageCount,
+    rights_confirmed: params.rightsConfirmed,
+  };
+
+  const { data, error: dbError } = await client
     .from('pdfs')
     .insert({
-      user_id: params.userId,
-      title: params.title.trim() || params.file.name.replace(/\.pdf$/i, ''),
-      file_name: params.file.name,
-      storage_path: storagePath,
-      file_size: params.file.size,
-      page_count: params.pageCount,
-      rights_confirmed: params.rightsConfirmed,
-      extracted_text: params.extractedText,
-      summary_json: params.summary,
-      flashcards_json: params.flashcards,
-      quiz_json: params.quiz,
+      ...basePayload,
+      extracted_text: safeExtractedText,
+      summary_json: safeSummary,
+      flashcards_json: safeFlashcards,
+      quiz_json: safeQuiz,
     })
     .select('*')
     .single();
 
   if (dbError) {
-    // Roll back orphaned storage object if DB insert fails
-    await supabase.storage.from(STORAGE_BUCKET_PDFS).remove([storagePath]);
-    throw new Error(`Database save failed: ${dbError.message}`);
+    console.error('[PDF DB Insert Error]', dbError.message, {
+      title: safeTitle.slice(0, 200),
+      file_name: safeOriginalFileName.slice(0, 200),
+      extracted_text: safeExtractedText.slice(0, 200),
+      summary_json: JSON.stringify(safeSummary).slice(0, 200),
+      flashcards_json: JSON.stringify(safeFlashcards).slice(0, 200),
+      quiz_json: JSON.stringify(safeQuiz).slice(0, 200),
+    });
+
+    // Retry once without extracted text / generated JSON so the PDF upload is not lost
+    const { data: fallbackData, error: fallbackError } = await client
+      .from('pdfs')
+      .insert({
+        ...basePayload,
+        extracted_text: '',
+        summary_json: emptySummary,
+        flashcards_json: [],
+        quiz_json: [],
+      })
+      .select('*')
+      .single();
+
+    if (fallbackError) {
+      console.error('[PDF DB Fallback Insert Error]', fallbackError.message, {
+        title: safeTitle.slice(0, 200),
+        file_name: safeOriginalFileName.slice(0, 200),
+      });
+      await client.storage.from(STORAGE_BUCKET_PDFS).remove([storagePath]);
+      throw new Error(`Database save failed: ${fallbackError.message}`);
+    }
+
+    return fallbackData as PdfDocument;
   }
 
   return data as PdfDocument;
 }
 
 export async function getPdfOpenUrl(pdf: PdfDocument): Promise<string | null> {
-  if (isDemoMode || !supabase) {
-    return demoGetPdfBlobUrl(pdf);
-  }
+  const client = requireSupabase();
 
-  const { data, error } = await supabase.storage
+  const { data, error } = await client.storage
     .from(STORAGE_BUCKET_PDFS)
     .createSignedUrl(pdf.storage_path, 3600);
 
@@ -199,14 +344,11 @@ export async function getPdfOpenUrl(pdf: PdfDocument): Promise<string | null> {
 }
 
 export async function deleteUserPdf(pdf: PdfDocument, userId: string): Promise<void> {
-  if (isDemoMode || !supabase) {
-    return demoDeletePdf(pdf.id, userId);
-  }
+  const client = requireSupabase();
 
-  // Remove from Storage first (ignore if object already missing)
-  await supabase.storage.from(STORAGE_BUCKET_PDFS).remove([pdf.storage_path]);
+  await client.storage.from(STORAGE_BUCKET_PDFS).remove([pdf.storage_path]);
 
-  const { error } = await supabase
+  const { error } = await client
     .from('pdfs')
     .delete()
     .eq('id', pdf.id)
@@ -225,15 +367,7 @@ export async function recordQuizCompletion(params: {
   correctAnswers: number;
   totalQuestions: number;
 }): Promise<{ result: QuizResult; breakdown: PointsBreakdown; updatedProfile: Profile }> {
-  if (isDemoMode || !supabase) {
-    return demoRecordQuizResult({
-      userId: params.userId,
-      pdfId: params.pdfId,
-      pdfTitle: params.pdfTitle,
-      correctAnswers: params.correctAnswers,
-      totalQuestions: params.totalQuestions,
-    });
-  }
+  const client = requireSupabase();
 
   const streakUpdate = calculateStreakUpdate(
     params.currentProfile.streak_days,
@@ -244,7 +378,7 @@ export async function recordQuizCompletion(params: {
   const totalPoints = pointsFromAnswers + bonusFinishPoints + streakUpdate.bonusStreakPoints;
   const todayIso = getTodayIsoDate();
 
-  const { data: resultData, error: resultError } = await supabase
+  const { data: resultData, error: resultError } = await client
     .from('quiz_results')
     .insert({
       user_id: params.userId,
@@ -264,7 +398,7 @@ export async function recordQuizCompletion(params: {
     throw new Error(`Could not save quiz result: ${resultError.message}`);
   }
 
-  const { data: profileData, error: profileError } = await supabase
+  const { data: profileData, error: profileError } = await client
     .from('profiles')
     .update({
       points: params.currentProfile.points + totalPoints,
@@ -296,11 +430,9 @@ export async function recordQuizCompletion(params: {
 }
 
 export async function listUserQuizResults(userId: string): Promise<QuizResult[]> {
-  if (isDemoMode || !supabase) {
-    return demoListQuizResults(userId);
-  }
+  const client = requireSupabase();
 
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('quiz_results')
     .select('*')
     .eq('user_id', userId)
@@ -312,12 +444,9 @@ export async function listUserQuizResults(userId: string): Promise<QuizResult[]>
 }
 
 export async function fetchLeaderboard(period: LeaderboardPeriod): Promise<LeaderboardEntry[]> {
-  if (isDemoMode || !supabase) {
-    return demoGetLeaderboard(period);
-  }
+  const client = requireSupabase();
 
-  // Primary: use the safe SQL RPC function defined in supabase/schema.sql
-  const { data: rpcData, error: rpcError } = await supabase.rpc('get_leaderboard', {
+  const { data: rpcData, error: rpcError } = await client.rpc('get_leaderboard', {
     period,
   });
 
@@ -334,8 +463,7 @@ export async function fetchLeaderboard(period: LeaderboardPeriod): Promise<Leade
     }));
   }
 
-  // Fallback (if RPC hasn't been installed yet): read public profiles directly
-  const { data, error } = await supabase
+  const { data, error } = await client
     .from('profiles')
     .select('id, name, school, level, avatar, streak_days, points')
     .order('points', { ascending: false })

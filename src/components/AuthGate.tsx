@@ -18,14 +18,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ title, description }) => {
         <p className="mt-2 text-sm leading-relaxed text-slate-600">{description}</p>
         <div className="mt-7 flex flex-col sm:flex-row items-center justify-center gap-3">
           <Link
-            to="/auth?mode=login"
+            to="/login"
             className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-brand-700"
           >
             <LogIn className="h-4 w-4" />
             Log in
           </Link>
           <Link
-            to="/auth?mode=signup"
+            to="/login?mode=signup"
             className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
           >
             <UserPlus className="h-4 w-4" />
