@@ -1,3 +1,5 @@
+export type UserRole = 'student' | 'admin';
+
 export interface Profile {
   id: string;
   email?: string;
@@ -5,9 +7,40 @@ export interface Profile {
   school: string;
   level: string;
   avatar: string;
+  role?: UserRole;
   points: number;
   streak_days: number;
   last_active_date: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AdminSubject {
+  id: string;
+  name: string;
+  short_name: string;
+  tagline: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AdminTopic {
+  id: string;
+  subject_id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AdminQuestion {
+  id: string;
+  subject_id: string;
+  topic_id: string | null;
+  question: string;
+  options: [string, string, string, string];
+  correct_index: number;
+  explanation: string;
   created_at: string;
   updated_at?: string;
 }

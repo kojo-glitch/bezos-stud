@@ -1,8 +1,10 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { BookOpen, Loader2 } from 'lucide-react';
+import { BookOpen, Loader2, ShieldAlert } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { AdminPage } from './pages/AdminPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { LessonPage } from './pages/LessonPage';
@@ -40,6 +42,48 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  return <Layout>{children}</Layout>;
+};
+
+const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, profile, loading, isPasswordRecovery } = useAuth();
+
+  if (loading) {
+    return <FullScreenLoader />;
+  }
+
+  if (isPasswordRecovery) {
+    return <Navigate to="/reset-password" replace />;
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (profile?.role !== 'admin') {
+    return (
+      <Layout>
+        <div className="mx-auto max-w-md py-12">
+          <div className="rounded-2xl border border-red-500/40 bg-[#1E293B] p-6 sm:p-8 text-center space-y-4">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/15 text-red-400 border border-red-500/30">
+              <ShieldAlert className="h-7 w-7" />
+            </div>
+            <h1 className="text-xl font-extrabold text-white">Access Denied</h1>
+            <p className="text-sm text-[#94A3B8]">
+              You do not have administrator permissions to view this page.
+            </p>
+            <Link
+              to="/"
+              className="inline-flex items-center justify-center rounded-xl bg-[#14B8A6] px-5 py-2.5 text-sm font-bold text-[#0F172A] hover:bg-[#0D9488] transition"
+            >
+              Back to Home
+            </Link>
+          </div>
+        </div>
+      </Layout>
+    );
   }
 
   return <Layout>{children}</Layout>;
@@ -149,6 +193,14 @@ export const App: React.FC = () => {
               <ProtectedRoute>
                 <LeaderboardPage />
               </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <AdminRoute>
+                <AdminPage />
+              </AdminRoute>
             }
           />
           <Route path="*" element={<Navigate to="/" replace />} />

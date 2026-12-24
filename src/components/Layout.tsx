@@ -8,6 +8,7 @@ import {
   GraduationCap,
   HelpCircle,
   Home,
+  ShieldCheck,
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -27,6 +28,7 @@ const BOTTOM_NAV_ITEMS = [
 
 export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const { profile } = useAuth();
+  const isAdmin = profile?.role === 'admin';
 
   return (
     <div className="min-h-screen bg-[#0F172A] text-white flex flex-col lg:flex-row">
@@ -62,7 +64,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
             </NavLink>
           ))}
 
-          <div className="pt-4 mt-4 border-t border-slate-700/60">
+          <div className="pt-4 mt-4 border-t border-slate-700/60 space-y-1.5">
             <NavLink
               to="/upload"
               className={({ isActive }) =>
@@ -76,6 +78,22 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
               <FileText className="h-5 w-5 shrink-0" />
               My PDFs
             </NavLink>
+
+            {isAdmin && (
+              <NavLink
+                to="/admin"
+                className={({ isActive }) =>
+                  `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition ${
+                    isActive
+                      ? 'bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30'
+                      : 'text-[#F59E0B] hover:bg-slate-800/80'
+                  }`
+                }
+              >
+                <ShieldCheck className="h-5 w-5 shrink-0" />
+                Admin Portal
+              </NavLink>
+            )}
           </div>
         </nav>
 
@@ -117,6 +135,16 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           </div>
 
           <div className="flex items-center gap-2.5">
+            {isAdmin && (
+              <Link
+                to="/admin"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-3 py-1.5 text-xs font-bold text-[#F59E0B] hover:bg-[#F59E0B]/25 transition lg:hidden"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Admin</span>
+              </Link>
+            )}
+
             <Link
               to="/upload"
               className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-[#1E293B] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-[#14B8A6]/60 hover:text-white transition"

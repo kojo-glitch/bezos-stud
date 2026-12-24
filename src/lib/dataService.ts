@@ -142,6 +142,7 @@ export async function ensureProfile(authUser: User): Promise<Profile> {
     .upsert(
       {
         id: authUser.id,
+        email: authUser.email ?? '',
         name,
         school,
         level,
