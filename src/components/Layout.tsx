@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import {
   BarChart3,
   BookOpen,
+  Download,
   FileText,
   Flame,
   GraduationCap,
@@ -26,9 +27,31 @@ const BOTTOM_NAV_ITEMS = [
   { to: '/profile', label: 'Profile', icon: User },
 ];
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    await installPrompt.userChoice;
+    setInstallPrompt(null);
+  };
 
   return (
     <div className="min-h-screen bg-[#0F172A] text-white flex flex-col lg:flex-row">
@@ -135,6 +158,17 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           </div>
 
           <div className="flex items-center gap-2.5">
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={() => void handleInstallApp()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#14B8A6] px-3 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#0D9488] transition"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Install App</span>
+              </button>
+            )}
+
             {isAdmin && (
               <Link
                 to="/admin"
